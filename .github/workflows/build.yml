@@ -773,7 +773,23 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p app/build
-          ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee app/build/unit-tests.log
+          : > app/build/unit-tests.log
+          export DROIDDECK_ROBOLECTRIC_MIRROR=0
+          for attempt in 1 2 3; do
+            echo "Unit tests attempt $attempt" | tee -a app/build/unit-tests.log
+            if ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee app/build/unit-tests-attempt.log | tee -a app/build/unit-tests.log; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eiq '(429 Too Many Requests|HTTP response code: 429|status code 429)' app/build/unit-tests-attempt.log || ! grep -Eq '(repo\.maven\.apache\.org|repo1\.maven\.org|maven-central\.storage-download\.googleapis\.com)' app/build/unit-tests-attempt.log; then
+              exit "$status"
+            fi
+            if grep -q 'nativeruntime-dist-compat' app/build/unit-tests-attempt.log; then
+              export DROIDDECK_ROBOLECTRIC_MIRROR=1
+            fi
+            sleep "$((30 * attempt))"
+          done
 
       # actions/cache only saves when the job succeeds, so a run whose tests died on a Maven 429 never filled the cache.
       # Save the complete jars even after a failed test step, when this run added some; a partial download is dropped first.
