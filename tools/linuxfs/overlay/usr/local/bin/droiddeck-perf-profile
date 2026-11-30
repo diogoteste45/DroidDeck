@@ -1,0 +1,139 @@
+#!/usr/bin/python3
+"""Bounded, read-only process CPU/RSS samples for a Steam session."""
+import os
+import sys
+import time
+from pathlib import Path
+
+INTERVAL = 5
+SAMPLES = 240
+MAX_PROCESSES = 4096
+HZ = os.sysconf("SC_CLK_TCK")
+PAGE = os.sysconf("SC_PAGE_SIZE")
+
+
+def parse_stat(raw):
+    start = raw.index("(")
+    end = raw.rindex(") ")
+    fields = raw[end + 2:].split()
+    return (raw[start + 1:end], int(fields[1]), int(fields[19]),
+            int(fields[11]) + int(fields[12]), int(fields[17]), max(0, int(fields[21])))
+
+
+def stat(path):
+    return parse_stat(path.read_text(errors="replace"))
+
+
+def role(comm, args):
+    executable = args[0].lower() if args else ""
+    name = comm.lower()
+    if executable == "com.droiddeck.launcher" or executable.startswith("com.droiddeck.launcher:"):
+        return "android-app"
+    if "steamwebhelper" in name or "steamwebhelper" in executable:
+        for flag in args[1:]:
+            if flag in ("--type=renderer", "--type=gpu-process", "--type=utility", "--type=zygote"):
+                return "webhelper-" + flag.split("=")[1]
+        return "webhelper-browser"
+    if name.startswith("gamescope"):
+        return "gamescope"
+    if name.startswith("xwayland"):
+        return "xwayland"
+    if name in ("steam", "steamrtarm64", "steamrt64"):
+        return "steam-client"
+    if name.startswith(("mangoapp", "mangohud")):
+        return "mangoapp"
+    if name.startswith(("pipewire", "pulseaudio")):
+        return "audio"
+    if name.startswith(("proot", "fex")):
+        return "translation"
+    return "other-session"
+
+
+def cmdline(path):
+    with path.open("rb") as stream:
+        return stream.read(8192).decode("utf-8", "replace").split("\0")
+
+
+def scan(proc, root, identity):
+    items = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        if len(items) >= MAX_PROCESSES:
+            break
+        try:
+            items[int(entry.name)] = stat(entry / "stat")
+        except (OSError, ValueError, IndexError):
+            continue
+    if root not in items or items[root][2] != identity:
+        return None
+    scope = {root}
+    children = {}
+    for pid, item in items.items():
+        children.setdefault(item[1], []).append(pid)
+    queue = [root]
+    while queue:
+        for pid in children.get(queue.pop(), []):
+            if pid not in scope:
+                scope.add(pid)
+                queue.append(pid)
+    result = {}
+    for pid, item in items.items():
+        if pid == os.getpid():
+            continue
+        if pid not in scope and "launcher" not in item[0].lower():
+            continue
+        try:
+            args = cmdline(proc / str(pid) / "cmdline")
+        except OSError:
+            args = []
+        kind = role(item[0], args)
+        if pid not in scope and kind != "android-app":
+            continue
+        result[(pid, item[2])] = (kind, item[3], item[4], item[5])
+    return result
+
+
+def aggregate(before, after, seconds):
+    totals = {}
+    for key, (kind, ticks, threads, pages) in after.items():
+        group = totals.setdefault(kind, [0.0, 0, 0, 0, 0])
+        group[1] += pages * PAGE
+        group[2] += threads
+        group[3] += 1
+        previous = before.get(key)
+        if previous is not None and ticks >= previous[1]:
+            group[0] += 100.0 * (ticks - previous[1]) / (HZ * seconds)
+            group[4] += 1
+    return totals
+
+
+def main():
+    proc = Path("/proc")
+    root = int(sys.argv[1])
+    try:
+        identity = stat(proc / str(root) / "stat")[2]
+    except (OSError, ValueError, IndexError):
+        print("unavailable: session root stat", flush=True)
+        return
+    print("CPU 100% = one logical core; RSS sums may double-count shared pages. "
+          "New processes have no CPU delta until the next sample.", flush=True)
+    before = scan(proc, root, identity)
+    last = time.monotonic()
+    for _ in range(SAMPLES):
+        time.sleep(INTERVAL)
+        after = scan(proc, root, identity)
+        now = time.monotonic()
+        if before is None or after is None:
+            print("session root ended or /proc unavailable", flush=True)
+            return
+        totals = aggregate(before, after, max(now - last, 0.001))
+        print(time.strftime("%H:%M:%S") + " " + " | ".join(
+            f"{name}: cpu={row[0]:.1f}% rss={row[1] / 1048576:.1f}MiB "
+            f"threads={row[2]} processes={row[3]} sampled={row[4]}"
+            for name, row in sorted(totals.items(), key=lambda pair: -pair[1][0])), flush=True)
+        before, last = after, now
+
+
+if __name__ == "__main__":
+    main()

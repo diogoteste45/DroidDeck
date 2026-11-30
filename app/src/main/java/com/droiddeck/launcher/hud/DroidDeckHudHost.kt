@@ -108,10 +108,9 @@ class DroidDeckHudHost(context: Context) {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running || !polling) return
-            reconcileGameActivity()
             if (feed.poll(System.nanoTime())) view?.onFrames()
             reconcileGameActivity()
-            Choreographer.getInstance().postFrameCallback(this)
+            if (running && polling) Choreographer.getInstance().postFrameCallbackDelayed(this, 50L)
         }
     }
 

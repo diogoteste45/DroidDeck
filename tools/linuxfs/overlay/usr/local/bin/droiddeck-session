@@ -581,8 +581,17 @@ if [ -z "${DD_INSIDE:-}" ]; then
     else
       echo "== pipewire: not running; Remote Play and game recording have no picture"
     fi
+    _dd_perf_pid=
+    if [ "${DD_PERF_PROFILE:-1}" = 1 ] && [ -n "${DD_DEBUG_DIR:-}" ] && command -v droiddeck-perf-profile >/dev/null 2>&1; then
+      droiddeck-perf-profile "$" > "$DD_DEBUG_DIR/performance-processes.txt" 2>/dev/null &
+      _dd_perf_pid=$!
+    fi
     run_gamescope "${args[@]}" -- "$0" "$mode" "$@"
     _dd_status=$?
+    if [ -n "$_dd_perf_pid" ]; then
+      kill "$_dd_perf_pid" 2>/dev/null || true
+      wait "$_dd_perf_pid" 2>/dev/null || true
+    fi
     /usr/local/bin/droiddeck-pipewire stop
     exit $_dd_status
   fi
