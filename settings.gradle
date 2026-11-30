@@ -9,6 +9,16 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        if (System.getenv('DROIDDECK_ROBOLECTRIC_MIRROR') == '1') {
+            exclusiveContent {
+                forRepository {
+                    maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                }
+                filter {
+                    includeModule('org.robolectric', 'nativeruntime-dist-compat')
+                }
+            }
+        }
         mavenCentral()
         maven { url 'https://jitpack.io' }
     }

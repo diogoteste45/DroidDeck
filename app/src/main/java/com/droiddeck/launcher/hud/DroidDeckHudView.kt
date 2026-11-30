@@ -290,11 +290,9 @@ class DroidDeckHudView(context: Context) : View(context) {
             periodDone.trySend(Unit)
         }
         if (graphRect == null) return
-        if (stripRect != null) {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastGraphDrawMs < STRIP_GRAPH_REDRAW_MS) return
-            lastGraphDrawMs = now
-        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastGraphDrawMs < GRAPH_REDRAW_MS) return
+        lastGraphDrawMs = now
         invalidate()
     }
 
@@ -389,12 +387,17 @@ class DroidDeckHudView(context: Context) : View(context) {
         startHueCycle()
         if (updateJob?.isActive == true) return
         updateJob = scope.launch {
+            var lastMetricsMs = -METRICS_REFRESH_MS
             while (isActive) {
                 val stats = frames
                 val now = System.nanoTime()
+                val nowMs = SystemClock.uptimeMillis()
+                val previous = snap
+                val sampleMetrics = previous == null || nowMs - lastMetricsMs >= METRICS_REFRESH_MS
                 val collected = withContext(Dispatchers.IO) {
-                    Pair(metrics.snapshot(), stats?.lows(now) ?: FrameStats.Lows.EMPTY)
+                    Pair(if (sampleMetrics) metrics.snapshot() else previous, stats?.lows(now) ?: FrameStats.Lows.EMPTY)
                 }
+                if (sampleMetrics) lastMetricsMs = nowMs
                 snap = collected.first
                 lows = collected.second
                 fpsNow = stats?.fps ?: 0f
@@ -402,7 +405,11 @@ class DroidDeckHudView(context: Context) : View(context) {
                 graphMinMs = stats?.graphMinMs() ?: 0f
                 graphMaxMs = stats?.graphMaxMs() ?: 0f
                 onRefresh?.run()
-                rebuildAndInvalidate()
+                val oldWidth = contentW.roundToInt()
+                val oldHeight = contentH.roundToInt()
+                rebuild()
+                if (oldWidth != contentW.roundToInt() || oldHeight != contentH.roundToInt()) requestLayout()
+                invalidate()
                 withTimeoutOrNull(REFRESH_MS) { periodDone.receive() }
             }
         }
@@ -1267,7 +1274,8 @@ class DroidDeckHudView(context: Context) : View(context) {
         const val TAB_PAD_X_SP = 7f
         const val TAB_PAD_Y_SP = 5.5f
         const val REFRESH_MS = 500L
-        const val STRIP_GRAPH_REDRAW_MS = 66L
+        const val GRAPH_REDRAW_MS = 66L
+        const val METRICS_REFRESH_MS = 1000L
         private const val HUE_IDLE_MS = 500L
         const val MIN_SCALE = 0.5f
         const val MAX_SCALE = 2f
